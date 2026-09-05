@@ -1,0 +1,20 @@
+CREATE TABLE `payments` (
+	`id` int AUTO_INCREMENT NOT NULL,
+	`userId` int NOT NULL,
+	`paymentId` varchar(64) NOT NULL,
+	`orderId` varchar(64) NOT NULL,
+	`customerName` varchar(128) NOT NULL,
+	`customerEmail` varchar(320) NOT NULL,
+	`amount` int NOT NULL,
+	`currency` varchar(8) NOT NULL DEFAULT 'INR',
+	`method` varchar(64) NOT NULL,
+	`status` enum('successful','failed','pending','refunded') NOT NULL DEFAULT 'failed',
+	`failureReason` varchar(128),
+	`recoveryCaseId` int,
+	`recoveryStatus` varchar(64),
+	`recoveryPayment` varchar(64),
+	`createdAt` timestamp NOT NULL DEFAULT (now()),
+	`updatedAt` timestamp NOT NULL DEFAULT (now()) ON UPDATE CURRENT_TIMESTAMP,
+	CONSTRAINT `payments_id` PRIMARY KEY(`id`),
+	CONSTRAINT `payments_paymentId_unique` UNIQUE(`paymentId`)
+);

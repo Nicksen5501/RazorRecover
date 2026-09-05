@@ -1,0 +1,3 @@
+ALTER TABLE `recovery_cases` MODIFY COLUMN `status` enum('DETECTED','SCORING','RECOMMENDED','APPROVAL_REQUIRED','ACTION_QUEUED','ACTION_SENT','AWAITING_PAYMENT','RECOVERED','STOPPED','EXECUTION_FAILED','EXPIRED') NOT NULL DEFAULT 'DETECTED';--> statement-breakpoint
+ALTER TABLE `recovery_cases` ADD `originalPayment` varchar(64) DEFAULT '' NOT NULL;--> statement-breakpoint
+ALTER TABLE `recovery_cases` ADD `attempts` int DEFAULT 0 NOT NULL;
