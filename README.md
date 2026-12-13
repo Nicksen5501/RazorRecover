@@ -49,7 +49,9 @@ RazorRecover/
 │   ├── backend/
 │   │   ├── app/
 │   │   │   ├── api/                # FastAPI routers (auth, cases, recovery, customers, copilot, webhooks)
+│   │   │   ├── cli/                # Admin provisioning & verified Razorpay account linking CLI
 │   │   │   ├── database/           # SQLAlchemy engine & session management
+│   │   │   ├── evaluation/         # Decision engine evaluation metrics helper
 │   │   │   ├── models/             # PostgreSQL ORM models
 │   │   │   ├── razorpay/           # Razorpay SDK client & payment links wrapper
 │   │   │   ├── services/           # Decision/policy engines, currency utils, scheduler, copilot
@@ -86,15 +88,16 @@ RazorRecover/
 1. **Backend environment:** Copy `backend/razor-recover/backend/.env.example` to `backend/razor-recover/backend/.env` and configure:
    - `DATABASE_URL` (PostgreSQL)
    - `JWT_SECRET` (strong random secret, minimum 16 chars / 32+ recommended)
-   - `ALLOWED_ORIGINS` (e.g. `http://localhost:3000,http://127.0.0.1:3000`)
+   - `ALLOWED_ORIGINS` (e.g. `http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001,http://127.0.0.1:3001`)
    - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `WEBHOOK_SECRET` (Razorpay Test Mode keys recommended for development)
-   - Optional: `GEMINI_API_KEY`, `OPENAI_API_KEY`, `REDIS_URL`
+   - Optional: `ENVIRONMENT`, `GEMINI_API_KEY`, `OPENAI_API_KEY`, `REDIS_URL`, `RATE_LIMIT_LOGIN_MAX_ATTEMPTS`, `RATE_LIMIT_LOGIN_WINDOW_SECONDS`, `WEBHOOK_PROCESSING_TIMEOUT_SECONDS`, `DEFAULT_WEBHOOK_USER_ID` (dev/test only; forbidden in production)
 
 2. **Frontend / Express environment:** Copy `frontend/website-preview/.env.example` to `frontend/website-preview/.env` and configure:
    - `PORT=3000`
    - `BACKEND_URL=http://127.0.0.1:8000`
    - `VITE_API_BASE_URL=http://localhost:8000`
    - `JWT_SECRET` (matching the backend `JWT_SECRET`)
+   - Optional: `DATABASE_URL` (MySQL connection if enabling Drizzle-backed persistence)
 
 > Never commit `.env` files or place backend secrets inside `VITE_` variables.
 
@@ -103,13 +106,18 @@ RazorRecover/
 ## Local Startup Instructions
 
 ### 1. Database Setup (PostgreSQL)
-Ensure PostgreSQL is running locally on port `5432` with database `razor_recover`, and apply the additive migrations if upgrading an existing database:
+Ensure PostgreSQL is running locally on port `5432` and create the `razor_recover` database if it does not already exist:
+```bash
+createdb -h localhost -p 5432 razor_recover
+```
+On a fresh empty database, starting FastAPI once creates the base tables automatically via `Base.metadata.create_all` (or you can load `database/razorrecover_db.sql`). If upgrading an existing database, apply the idempotent additive migrations:
 ```bash
 psql -h localhost -p 5432 -d razor_recover -f database/migrations/001_security_and_webhook_hardening.sql
 psql -h localhost -p 5432 -d razor_recover -f database/migrations/002_second_round_hardening.sql
 ```
 
 ### 2. FastAPI Backend (Port 8000)
+Make sure `backend/razor-recover/backend/.env` is configured before starting Uvicorn:
 ```bash
 cd backend/razor-recover/backend
 python3 -m venv venv
@@ -120,12 +128,13 @@ python3 -m venv venv
 - Health Check: `http://localhost:8000/health`
 
 ### 3. Frontend & Express/tRPC Server (Port 3000)
+Requires Node.js (v20/v22+) and `pnpm` (`10.4.1` via Corepack or `npm i -g pnpm@10.4.1`):
 ```bash
 cd frontend/website-preview
 pnpm install
 pnpm dev
 ```
-- Web App: `http://localhost:3000/`
+- Web App: `http://localhost:3000/` (automatically uses the next free port such as `3001` if `3000` is occupied)
 
 ### 4. Redis & Celery Background Worker / Scheduler
 Start local Redis via Docker:
