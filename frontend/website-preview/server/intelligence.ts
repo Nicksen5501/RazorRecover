@@ -212,11 +212,28 @@ function parseMetadata(value: string | null | undefined) {
   try { const parsed: unknown = JSON.parse(value); return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : { value: parsed }; } catch { return { raw: value }; }
 }
 
-export function buildAuditLogRows(events: AuditEvent[], cases: RecoveryCase[], actorName = "System") : AuditLogRow[] {
+export function buildAuditLogRows(events: AuditEvent[], cases: RecoveryCase[], fallbackActor = "System") : AuditLogRow[] {
   const caseMap = new Map(cases.map(item => [item.id, item]));
   return events.map(event => {
     const caseItem = caseMap.get(event.caseId);
-    return { id: event.id, caseId: caseItem ? `RC-${String(caseItem.id).padStart(5, "0")}` : `RC-${String(event.caseId).padStart(5, "0")}`, caseNumericId: event.caseId, actor: actorName, action: event.message, reason: caseItem?.declineReason?.replaceAll("_", " ") || event.eventType.replaceAll("_", " "), timestamp: event.createdAt, metadata: parseMetadata(event.metadata) };
+    const metadata = parseMetadata(event.metadata);
+    const resolvedActor = event.actor && event.actor !== "System" ? event.actor : fallbackActor;
+    const noteReason = typeof metadata.note === "string" && metadata.note.trim() ? metadata.note.trim() : null;
+    const resolvedReason =
+      (event.reason && event.reason.trim()) ||
+      noteReason ||
+      caseItem?.declineReason?.replaceAll("_", " ") ||
+      event.eventType.replaceAll("_", " ");
+    return {
+      id: event.id,
+      caseId: caseItem ? `RC-${String(caseItem.id).padStart(5, "0")}` : `RC-${String(event.caseId).padStart(5, "0")}`,
+      caseNumericId: event.caseId,
+      actor: resolvedActor,
+      action: event.message,
+      reason: resolvedReason,
+      timestamp: event.createdAt,
+      metadata
+    };
   });
 }
 

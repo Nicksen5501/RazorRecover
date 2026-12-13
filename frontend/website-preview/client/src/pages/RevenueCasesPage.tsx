@@ -179,22 +179,31 @@ export default function RevenueCasesPage() {
   const [notice, setNotice] = useState("");
   const selectAllRef = useRef<HTMLInputElement>(null);
 
-  const sourceRows = useMemo<RevenueCase[]>(() => ((casesQuery.data as any[]) ?? []).map(item => ({
-    id: `RC-${String(item.id).padStart(5, "0")}`,
-    backendId: item.id,
-    customer: item.customer_id || "Customer",
-    email: item.customer_id || "No email",
-    originalPayment: item.original_payment_id || item.payment_id,
-    amount: item.amount,
-    failureReason: titleCase(item.failure_reason || "unknown"),
-    recoveryProbability: item.recovery_probability ? item.recovery_probability * 100 : 0,
-    expectedRecovery: item.expected_recovery || 0,
-    recommendedAction: item.recommended_action || "NONE",
-    status: item.status,
-    attempts: item.attempt_count || 0,
-    createdAt: new Date(item.created_at),
-    updatedAt: new Date(item.updated_at),
-  })), [casesQuery.data]);
+  const sourceRows = useMemo<RevenueCase[]>(() => ((casesQuery.data as any[]) ?? []).map(item => {
+    const rawCustomer = typeof item.customer_id === "string" ? item.customer_id.trim() : "";
+    const hasEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawCustomer);
+    const displayName = !rawCustomer
+      ? "Unassigned customer"
+      : rawCustomer.includes("@")
+        ? rawCustomer.split("@")[0].split(/[._-]/).filter(Boolean).map((p: string) => p.charAt(0).toUpperCase() + p.slice(1)).join(" ") || rawCustomer
+        : rawCustomer;
+    return {
+      id: `RC-${String(item.id).padStart(5, "0")}`,
+      backendId: item.id,
+      customer: displayName,
+      email: hasEmail ? rawCustomer : "Email unavailable",
+      originalPayment: item.original_payment_id || item.payment_id,
+      amount: item.amount,
+      failureReason: titleCase(item.failure_reason || "unknown"),
+      recoveryProbability: item.recovery_probability ? item.recovery_probability * 100 : 0,
+      expectedRecovery: item.expected_recovery || 0,
+      recommendedAction: item.recommended_action || "NONE",
+      status: item.status,
+      attempts: item.attempt_count || 0,
+      createdAt: new Date(item.created_at),
+      updatedAt: new Date(item.updated_at),
+    };
+  }), [casesQuery.data]);
 
   const rowsWithOverrides = sourceRows;
   const visibleRows = useMemo(() => filterRevenueCases(rowsWithOverrides, filters), [rowsWithOverrides, filters]);
@@ -245,7 +254,7 @@ export default function RevenueCasesPage() {
         </div>
 
         <section className="cases-ledger" aria-labelledby="cases-ledger-title">
-          <div className="cases-ledger-heading"><div><div className="panel-kicker">RECOVERY CASE LEDGER</div><h2 id="cases-ledger-title">All revenue cases <span>{rowsWithOverrides.length}</span></h2></div><div className="cases-ledger-meta"><span><i aria-hidden="true" /> Live view</span><button type="button" className="cases-quiet-button" aria-label="More case actions"><MoreHorizontal size={17} /></button></div></div>
+          <div className="cases-ledger-heading"><div><div className="panel-kicker">RECOVERY CASE LEDGER</div><h2 id="cases-ledger-title">All revenue cases <span>{rowsWithOverrides.length}</span></h2></div><div className="cases-ledger-meta"><span><i aria-hidden="true" /> Live view</span><button type="button" className="cases-quiet-button" aria-label="Select all visible cases" onClick={toggleAll} title="Toggle select all visible cases"><MoreHorizontal size={17} /></button></div></div>
           <div className="cases-toolbar-top">
             <label className="cases-search" htmlFor="cases-search"><Search size={15} aria-hidden="true" /><span className="sr-only">Search cases</span><input id="cases-search" value={filters.search} onChange={event => updateFilter("search", event.target.value)} placeholder="Search case, payment, or customer" autoComplete="off" /></label>
             <div className="cases-filter-label"><Filter size={14} aria-hidden="true" /> Refine view</div>

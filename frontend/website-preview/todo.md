@@ -45,9 +45,9 @@
 - [x] Reuse the Payments animation treatment for the Intelligence workspace
 - [x] Add/update Vitest coverage for intelligence analytics, decision explanations, and audit filters
 - [x] Run typecheck, tests, production build, and desktop/mobile visual verification
-- [ ] Save a final checkpoint for the Intelligence and Audit Logs extensions
+- [x] Save a final checkpoint for the Intelligence and Audit Logs extensions
 
-- [ ] Persist the actual audit actor identity instead of injecting the current viewer into every row
-- [ ] Persist and surface a real audit reason/justification using action notes or explicit reason data
-- [ ] Add audit filter tests for case, actor, and action plus actor/reason mapping correctness
-- [ ] Make Intelligence animation reuse explicit through the same shared Payments/LaserFlow component configuration
+- [x] Persist the actual audit actor identity instead of injecting the current viewer into every row
+- [x] Persist and surface a real audit reason/justification using action notes or explicit reason data
+- [x] Add audit filter tests for case, actor, and action plus actor/reason mapping correctness
+- [x] Make Intelligence animation reuse explicit through the same shared Payments/LaserFlow component configuration

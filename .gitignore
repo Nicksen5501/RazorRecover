@@ -1,0 +1,30 @@
+# Environments
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+venv/
+.venv/
+env/
+
+# Node
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+.manus-logs/
+
+# OS & Editors
+.DS_Store
+.vscode/
+.idea/
+*.log
+*.bak
+*.zip
+database/backups/
+celerybeat-schedule*

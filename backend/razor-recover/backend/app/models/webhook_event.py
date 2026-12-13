@@ -27,7 +27,36 @@ class WebhookEvent(Base):
         default=False
     )
 
+    status = Column(
+        String(32),
+        default="RECEIVED",
+        nullable=False,
+        index=True
+    )
+
+    retry_count = Column(
+        Integer,
+        default=0,
+        nullable=False
+    )
+
+    last_error = Column(
+        Text,
+        nullable=True
+    )
+
     received_at = Column(
         DateTime,
         default=datetime.utcnow
+    )
+
+    processing_started_at = Column(
+        DateTime,
+        nullable=True,
+        index=True
+    )
+
+    processed_at = Column(
+        DateTime,
+        nullable=True
     )

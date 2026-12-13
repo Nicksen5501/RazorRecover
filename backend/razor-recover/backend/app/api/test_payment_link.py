@@ -1,8 +1,9 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 
-from app.razorpay.payment_links import (
-    create_recovery_payment_link
-)
+from app.api.auth import get_current_user_from_token
+from app.config import settings
+from app.models import User
+from app.razorpay.payment_links import create_recovery_payment_link
 
 
 router = APIRouter(
@@ -12,7 +13,14 @@ router = APIRouter(
 
 
 @router.post("/payment-link")
-def test_payment_link():
+def create_sample_payment_link(
+    current_user: User = Depends(get_current_user_from_token)
+):
+    if settings.ENVIRONMENT.lower() == "production":
+        raise HTTPException(
+            status_code=403,
+            detail="Test payment link endpoint is disabled in production"
+        )
 
     result = create_recovery_payment_link(
         amount=499900,

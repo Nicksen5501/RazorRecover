@@ -85,6 +85,26 @@ describe("audit logs", () => {
     expect(row.metadata).toEqual({ actionType: "retry_payment", attempt: 2 });
   });
 
+  it("preserves persisted actor identity and explicit justification reasons", () => {
+    const event = {
+      id: 7,
+      caseId: 11,
+      userId: 7,
+      actor: "MERCHANT:alice",
+      eventType: "recovery_action",
+      message: "retry_payment executed",
+      reason: "Customer confirmed funds available",
+      outcome: "AWAITING_PAYMENT",
+      metadata: JSON.stringify({ actionType: "retry_payment", note: "Customer confirmed funds available" }),
+      createdAt: date,
+    } as AuditEvent;
+    const [row] = buildAuditLogRows([event], [recoveryCase()], "CurrentViewer");
+    expect(row.actor).toBe("MERCHANT:alice");
+    expect(row.reason).toBe("Customer confirmed funds available");
+    expect(filterAuditLogs([row], { caseId: "RC-00011", actor: "MERCHANT:alice", action: "retry_payment executed" })).toHaveLength(1);
+    expect(filterAuditLogs([row], { actor: "OTHER_ACTOR" })).toHaveLength(0);
+  });
+
   it("filters audit rows on an explicit UTC day boundary", () => {
     const event = { id: 5, caseId: "RC-00011", caseNumericId: 11, actor: "Recovery Operator", action: "retry_payment executed", reason: "Insufficient funds", timestamp: new Date("2026-09-03T00:00:00.000Z"), metadata: {} };
     const oldEvent = { ...event, id: 6, timestamp: new Date("2026-09-02T23:59:59.999Z") };

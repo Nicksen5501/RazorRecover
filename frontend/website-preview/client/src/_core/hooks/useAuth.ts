@@ -21,10 +21,6 @@ export function useAuth(options?: UseAuthOptions) {
     refetchOnWindowFocus: false,
   });
 
-  const previewUser = typeof window !== "undefined" && sessionStorage.getItem("razorrecover-preview")
-    ? ({ id: 1, openId: "preview", name: "Preview Operator", email: "preview@razorrecover.local", loginMethod: "preview", role: "admin", createdAt: new Date(), updatedAt: new Date(), lastSignedIn: new Date() } as unknown as typeof meQuery.data)
-    : null;
-
   const logoutMutation = trpc.auth.logout.useMutation({
     onSuccess: () => {
       utils.auth.me.setData(undefined, undefined);
@@ -43,9 +39,7 @@ export function useAuth(options?: UseAuthOptions) {
       }
       throw error;
     } finally {
-      // Clear the Preview auto-login token mirrored into sessionStorage, so
-      // header-based sessions (Safari ITP / WebView) are logged out too. The
-      // backend cookie is cleared by the logout mutation.
+      // Clear both OAuth and FastAPI JWT tokens on logout.
       try {
         sessionStorage.removeItem("manus-cookie");
         sessionStorage.removeItem("razorrecover-preview");
@@ -59,19 +53,20 @@ export function useAuth(options?: UseAuthOptions) {
   }, [logoutMutation, utils]);
 
   const state = useMemo(() => {
-    localStorage.setItem(
-      "manus-runtime-user-info",
-      JSON.stringify(meQuery.data)
-    );
+    try {
+      localStorage.setItem(
+        "manus-runtime-user-info",
+        JSON.stringify(meQuery.data ?? null)
+      );
+    } catch {}
     return {
-      user: previewUser ?? meQuery.data ?? null,
-      loading: previewUser ? false : meQuery.isLoading || logoutMutation.isPending,
+      user: meQuery.data ?? null,
+      loading: meQuery.isLoading || logoutMutation.isPending,
       error: meQuery.error ?? logoutMutation.error ?? null,
       isAuthenticated: Boolean(meQuery.data),
     };
   }, [
     meQuery.data,
-    previewUser,
     meQuery.error,
     meQuery.isLoading,
     logoutMutation.error,

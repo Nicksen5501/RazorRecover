@@ -14,11 +14,16 @@ const redirectToLoginIfUnauthorized = (error: unknown) => {
   if (!(error instanceof TRPCClientError)) return;
   if (typeof window === "undefined") return;
 
-  const isUnauthorized = error.message === UNAUTHED_ERR_MSG;
+  const isUnauthorized = error.message === UNAUTHED_ERR_MSG || error.data?.code === "UNAUTHORIZED";
 
   if (!isUnauthorized) return;
+  if (window.location.pathname === "/login" || window.location.pathname === "/register" || window.location.pathname === "/") return;
 
-  startLogin();
+  if (import.meta.env.VITE_OAUTH_PORTAL_URL && import.meta.env.VITE_APP_ID) {
+    startLogin();
+  } else {
+    window.location.assign("/login");
+  }
 };
 
 queryClient.getQueryCache().subscribe(event => {
@@ -48,6 +53,10 @@ const trpcClient = trpc.createClient({
         // session into sessionStorage so we can forward it as a Bearer token.
         // The regular OAuth cookie flow keeps working and takes priority server-side.
         try {
+          const jwt = localStorage.getItem("razorrecover_token") || sessionStorage.getItem("razorrecover_token");
+          if (jwt) {
+            return { Authorization: `Bearer ${jwt}` };
+          }
           const raw = sessionStorage.getItem("manus-cookie");
           if (raw) {
             const prefix = `${COOKIE_NAME}=`;
@@ -58,7 +67,7 @@ const trpcClient = trpc.createClient({
             }
           }
         } catch {
-          // sessionStorage unavailable
+          // storage unavailable
         }
         return {};
       },

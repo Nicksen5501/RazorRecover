@@ -1,7 +1,15 @@
 const FASTAPI_URL = process.env.BACKEND_URL || "http://127.0.0.1:8000";
 
+function authHeaders(authToken?: string | null, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+    ...extra,
+  };
+}
+
 export interface FastAPICase {
   id: number;
+  user_id?: number | null;
   customer_id: string | null;
   order_id: string | null;
   payment_id: string | null;
@@ -39,41 +47,45 @@ export interface FastAPIAuditLog {
 }
 
 export function formatCustomerName(customerId: string | null): string {
-  if (!customerId) return "Merchant Customer";
+  if (!customerId) return "Unassigned customer";
   if (customerId.includes("@")) {
-    const parts = customerId.split("@")[0].split(/[._-]/);
-    return parts.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(" ");
+    const parts = customerId.split("@")[0].split(/[._-]/).filter(Boolean);
+    return parts.map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(" ") || customerId;
   }
   return customerId;
 }
 
 export function formatCustomerEmail(customerId: string | null): string {
-  if (!customerId) return "customer@example.com";
-  if (customerId.includes("@")) return customerId;
-  return `${customerId}@customer.com`;
+  if (customerId && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerId.trim())) {
+    return customerId.trim();
+  }
+  return "Email unavailable";
 }
 
-export function mapFastAPICaseToFrontend(item: FastAPICase) {
-  const amountInPaise = Math.round(item.amount * 100);
+export function mapFastAPICaseToFrontend(item: FastAPICase, authenticatedUserId?: number) {
+  const amountInr = Math.round(Number(item.amount || 0) * 100) / 100;
+  const amountPaise = Math.round(Number(item.amount || 0) * 100);
   const probPercentage = item.recovery_probability !== null && item.recovery_probability !== undefined
     ? (item.recovery_probability <= 1 ? Math.round(item.recovery_probability * 100) : Math.round(item.recovery_probability))
-    : 75;
+    : 0;
 
   return {
     id: item.id,
-    userId: 1,
+    userId: item.user_id ?? authenticatedUserId ?? 0,
+    orderId: item.order_id || null,
     paymentId: item.payment_id || item.original_payment_id || `pay_RC_${item.id}`,
     originalPayment: item.original_payment_id || item.payment_id || `pay_RC_${item.id}`,
     customerName: formatCustomerName(item.customer_id),
     customerEmail: formatCustomerEmail(item.customer_id),
-    amount: amountInPaise,
+    amount: amountInr,
+    amountPaise,
     currency: "INR",
     declineReason: item.failure_reason || "payment_failed",
     declineDetail: item.failure_reason ? `Decline reason: ${item.failure_reason}` : "Payment authorization failed",
     recoverability: probPercentage,
     status: item.status as any,
     attempts: item.attempt_count || 0,
-    recommendedAction: item.recommended_action || item.recovery_strategy || "Send reminder",
+    recommendedAction: item.recommended_action || item.recovery_strategy || "Review recovery",
     failedAt: new Date(item.created_at),
     createdAt: new Date(item.created_at),
     updatedAt: new Date(item.updated_at || item.created_at),
@@ -81,22 +93,37 @@ export function mapFastAPICaseToFrontend(item: FastAPICase) {
   };
 }
 
-export async function fetchFastAPICases(): Promise<ReturnType<typeof mapFastAPICaseToFrontend>[]> {
-  const res = await fetch(`${FASTAPI_URL}/api/revenue-cases`);
-  if (!res.ok) throw new Error(`FastAPI error: ${res.statusText}`);
+export async function fetchFastAPICases(
+  authToken?: string | null,
+  authenticatedUserId?: number
+): Promise<ReturnType<typeof mapFastAPICaseToFrontend>[]> {
+  const res = await fetch(`${FASTAPI_URL}/api/revenue-cases`, {
+    headers: authHeaders(authToken),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `FastAPI error: ${res.statusText}`);
+  }
   const data: FastAPICase[] = await res.json();
-  return data.map(mapFastAPICaseToFrontend);
+  return data.map(item => mapFastAPICaseToFrontend(item, authenticatedUserId));
 }
 
-export async function fetchFastAPICaseDetail(caseId: number) {
+export async function fetchFastAPICaseDetail(
+  caseId: number,
+  authToken?: string | null,
+  authenticatedUserId?: number
+) {
   const [caseRes, auditRes] = await Promise.all([
-    fetch(`${FASTAPI_URL}/api/revenue-cases/${caseId}`),
-    fetch(`${FASTAPI_URL}/api/audit-logs?case_id=${caseId}`)
+    fetch(`${FASTAPI_URL}/api/revenue-cases/${caseId}`, { headers: authHeaders(authToken) }),
+    fetch(`${FASTAPI_URL}/api/audit-logs?case_id=${caseId}`, { headers: authHeaders(authToken) })
   ]);
 
-  if (!caseRes.ok) throw new Error(`Case not found (${caseRes.status})`);
+  if (!caseRes.ok) {
+    const err = await caseRes.json().catch(() => ({}));
+    throw new Error(err.detail || `Case not found (${caseRes.status})`);
+  }
   const rawCase: FastAPICase = await caseRes.json();
-  const caseItem = mapFastAPICaseToFrontend(rawCase);
+  const caseItem = mapFastAPICaseToFrontend(rawCase, authenticatedUserId);
 
   let audit: any[] = [];
   if (auditRes.ok) {
@@ -115,11 +142,19 @@ export async function fetchFastAPICaseDetail(caseId: number) {
   return { caseItem, audit };
 }
 
-export async function fetchFastAPIDashboardStats() {
-  const res = await fetch(`${FASTAPI_URL}/api/dashboard/stats`);
-  if (!res.ok) throw new Error(`FastAPI stats error: ${res.statusText}`);
+export async function fetchFastAPIDashboardStats(
+  authToken?: string | null,
+  authenticatedUserId?: number
+) {
+  const res = await fetch(`${FASTAPI_URL}/api/dashboard/stats`, {
+    headers: authHeaders(authToken),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `FastAPI stats error: ${res.statusText}`);
+  }
   const stats = await res.json();
-  const cases = await fetchFastAPICases();
+  const cases = await fetchFastAPICases(authToken, authenticatedUserId);
 
   const recovered = cases.filter(item => item.status === "RECOVERED");
   const atRisk = cases.filter(item => !["RECOVERED", "STOPPED", "EXPIRED"].includes(item.status));
@@ -133,41 +168,57 @@ export async function fetchFastAPIDashboardStats() {
     return acc;
   }, {});
 
-  const atRiskPaise = Math.round(stats.revenue_at_risk * 100);
-  const recoveredPaise = Math.round(stats.revenue_recovered * 100);
+  const atRiskInr = typeof stats.revenue_at_risk === "number" ? Math.round(stats.revenue_at_risk * 100) / 100 : amount(atRisk);
+  const recoveredInr = typeof stats.revenue_recovered === "number" ? Math.round(stats.revenue_recovered * 100) / 100 : amount(recovered);
   const recRate = typeof stats.recovery_rate === 'number' ? Math.round(stats.recovery_rate * 10) / 10 : 0;
 
   return {
-    totalCases: stats.failed_payments || cases.length,
-    atRisk: atRiskPaise || amount(atRisk),
-    recovered: recoveredPaise || amount(recovered),
-    recoveredCases: stats.successful_recoveries || recovered.length,
-    failedCases: cases.length - (stats.successful_recoveries || recovered.length),
+    totalCases: stats.failed_payments ?? cases.length,
+    atRisk: atRiskInr,
+    recovered: recoveredInr,
+    recoveredCases: stats.successful_recoveries ?? recovered.length,
+    failedCases: cases.length - (stats.successful_recoveries ?? recovered.length),
     totalAttempts: cases.reduce((sum, item) => sum + item.attempts, 0),
     averageAttempts: cases.length ? Math.round((cases.reduce((sum, item) => sum + item.attempts, 0) / cases.length) * 10) / 10 : 0,
     recoveryRate: recRate,
-    activeCases: stats.active_cases || atRisk.length,
+    activeCases: stats.active_cases ?? atRisk.length,
     declineReasons: Object.values(byReason).sort((a, b) => b.amount - a.amount),
     trend: cases.slice(0, 7).reverse().map(item => ({ date: item.failedAt, amount: item.amount, status: item.status })),
   };
 }
 
-export async function executeFastAPIRecoveryAction(caseId: number, actionType: string) {
+export async function executeFastAPIRecoveryAction(
+  caseId: number,
+  actionType: string,
+  authToken?: string | null,
+  note?: string,
+  approveManualReview = false
+) {
   const res = await fetch(`${FASTAPI_URL}/recovery/cases/${caseId}/execute`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" }
+    headers: authHeaders(authToken, { "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      action_type: actionType,
+      note: note ?? null,
+      approve_manual_review: approveManualReview,
+    }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
     throw new Error(err.detail || err.reason || `Execution failed (${res.status})`);
   }
-  return res.json();
+  const data = await res.json();
+  if (data && data.success === false) {
+    throw new Error(data.reason || "Recovery action could not be executed");
+  }
+  return data;
 }
 
-export async function stopFastAPIRecovery(caseId: number) {
+export async function stopFastAPIRecovery(caseId: number, authToken?: string | null, note?: string) {
   const res = await fetch(`${FASTAPI_URL}/recovery/cases/${caseId}/stop`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" }
+    headers: authHeaders(authToken, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ note: note ?? null }),
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -176,9 +227,27 @@ export async function stopFastAPIRecovery(caseId: number) {
   return res.json();
 }
 
-export async function fetchFastAPIRecoveryQueue() {
-  const res = await fetch(`${FASTAPI_URL}/api/recovery/queue`);
-  const cases = await fetchFastAPICases();
+export async function requestFastAPIManualReview(caseId: number, authToken?: string | null, note?: string) {
+  const res = await fetch(`${FASTAPI_URL}/recovery/cases/${caseId}/manual-review`, {
+    method: "POST",
+    headers: authHeaders(authToken, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ note: note ?? null }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || err.reason || `Manual review request failed (${res.status})`);
+  }
+  return res.json();
+}
+
+export async function fetchFastAPIRecoveryQueue(
+  authToken?: string | null,
+  authenticatedUserId?: number
+) {
+  const res = await fetch(`${FASTAPI_URL}/api/recovery/queue`, {
+    headers: authHeaders(authToken),
+  });
+  const cases = await fetchFastAPICases(authToken, authenticatedUserId);
 
   if (!res.ok) {
     throw new Error(`Failed to fetch recovery queue: ${res.statusText}`);
@@ -190,24 +259,28 @@ export async function fetchFastAPIRecoveryQueue() {
     if (existing) {
       return { ...existing, amount: item.amount };
     }
+    const createdAt = item.created_at ? new Date(item.created_at) : new Date(0);
     return {
       id: item.id,
-      userId: 1,
-      paymentId: `pay_RC_${item.id}`,
-      originalPayment: `pay_RC_${item.id}`,
-      customerName: "Merchant Customer",
-      customerEmail: "customer@example.com",
+      userId: item.user_id ?? authenticatedUserId ?? 0,
+      orderId: item.order_id || null,
+      paymentId: item.payment_id || `pay_RC_${item.id}`,
+      originalPayment: item.payment_id || `pay_RC_${item.id}`,
+      customerName: formatCustomerName(item.customer_id ?? null),
+      customerEmail: formatCustomerEmail(item.customer_id ?? null),
       amount: item.amount,
       currency: "INR",
       declineReason: item.failure_reason || "payment_failed",
       declineDetail: item.failure_reason || "Payment declined",
-      recoverability: Math.round((item.recovery_probability || 0.75) * 100),
+      recoverability: item.recovery_probability !== null && item.recovery_probability !== undefined
+        ? Math.round(item.recovery_probability * 100)
+        : 0,
       status: item.status,
       attempts: item.attempt_count || 0,
-      recommendedAction: "Send reminder",
-      failedAt: new Date(),
-      createdAt: new Date(),
-      updatedAt: new Date(),
+      recommendedAction: item.recommended_action || "Review recovery",
+      failedAt: createdAt,
+      createdAt,
+      updatedAt: createdAt,
     };
   };
 
@@ -220,8 +293,10 @@ export async function fetchFastAPIRecoveryQueue() {
   ];
 }
 
-export async function fetchFastAPIAuditLogs() {
-  const res = await fetch(`${FASTAPI_URL}/api/audit-logs`);
+export async function fetchFastAPIAuditLogs(authToken?: string | null) {
+  const res = await fetch(`${FASTAPI_URL}/api/audit-logs`, {
+    headers: authHeaders(authToken),
+  });
   if (!res.ok) throw new Error(`Audit logs fetch failed (${res.status})`);
   const rawLogs: FastAPIAuditLog[] = await res.json();
   return rawLogs.map(log => ({
@@ -235,16 +310,18 @@ export async function fetchFastAPIAuditLogs() {
   }));
 }
 
-export async function fetchFastAPIWebhooks() {
-  const res = await fetch(`${FASTAPI_URL}/api/webhooks`);
-  if (!res.ok) return { events: [], health: { connected: true, lastEvent: null, lastSuccessfulEvent: null, failedEvents: 0, processingStatus: "Active" } };
+export async function fetchFastAPIWebhooks(authToken?: string | null) {
+  const res = await fetch(`${FASTAPI_URL}/api/webhooks`, {
+    headers: authHeaders(authToken),
+  });
+  if (!res.ok) return { events: [], health: { connected: false, lastEvent: null, lastSuccessfulEvent: null, failedEvents: 0, processingStatus: "Unavailable" } };
   return res.json();
 }
 
-export async function askFastAPICopilot(message: string) {
-  const res = await fetch(`${FASTAPI_URL}/api/copilot`, {
+export async function askFastAPICopilot(message: string, authToken?: string | null) {
+  const res = await fetch(`${FASTAPI_URL}/api/copilot/ask`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(authToken, { "Content-Type": "application/json" }),
     body: JSON.stringify({ message })
   });
   if (!res.ok) {
@@ -252,4 +329,35 @@ export async function askFastAPICopilot(message: string) {
     throw new Error(err.detail || `Copilot request failed (${res.status})`);
   }
   return res.json();
+}
+
+export async function fetchFastAPIAuthProfile(authToken?: string | null) {
+  const res = await fetch(`${FASTAPI_URL}/api/auth/me`, {
+    headers: authHeaders(authToken),
+  });
+  if (!res.ok) return null;
+  return res.json() as Promise<{
+    id: number;
+    username: string;
+    email: string;
+    role?: string;
+    razorpay_account_id?: string | null;
+  }>;
+}
+
+export async function linkFastAPIRazorpayAccount(razorpayAccountId: string, authToken?: string | null) {
+  const res = await fetch(`${FASTAPI_URL}/api/auth/razorpay-account`, {
+    method: "PUT",
+    headers: authHeaders(authToken, { "Content-Type": "application/json" }),
+    body: JSON.stringify({ razorpay_account_id: razorpayAccountId }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || `Failed to link Razorpay account (${res.status})`);
+  }
+  return res.json() as Promise<{
+    success: boolean;
+    user_id: number;
+    razorpay_account_id: string;
+  }>;
 }

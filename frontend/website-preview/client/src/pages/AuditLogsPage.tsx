@@ -19,6 +19,7 @@ export default function AuditLogsPage() {
   const allAuditQuery = useQuery({
     queryKey: ["auditLogsAll"],
     queryFn: () => api.getAuditLogs(),
+    enabled: Boolean(user),
   });
 
   const auditQuery = useQuery({
@@ -29,6 +30,7 @@ export default function AuditLogsPage() {
       action: action || undefined,
       date: date || undefined
     }),
+    enabled: Boolean(user),
   });
 
   const logs = auditQuery.data ?? [];

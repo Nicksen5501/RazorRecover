@@ -1,170 +1,117 @@
 from datetime import datetime, timedelta
 
-from app.services.decision_engine import (
-    calculate_recovery_score,
-    choose_strategy
-)
-
 from app.services.audit import log_action
+from app.services.decision_engine import (
+    calculate_expected_recovery,
+    calculate_recovery_score,
+    choose_strategy,
+)
+from app.services.recovery_state import update_case_status
+
+
+def compute_backoff_hours(attempt_count: int, base_hours: int = 6, max_hours: int = 72) -> int:
+    """Compute exponential retry backoff in hours."""
+    exponent = max(0, (attempt_count or 1) - 1)
+    return min(max_hours, base_hours * (2 ** exponent))
 
 
 def schedule_next_recovery(
     db,
-    revenue_case
+    revenue_case,
+    actor: str = "RECOVERY_AGENT",
 ):
+    max_attempts = revenue_case.max_attempts or 3
+    attempts = revenue_case.attempt_count or 0
 
-    max_attempts = (
-        revenue_case.max_attempts or 3
-    )
-
-    # =====================================================
-    # CHECK MAX ATTEMPTS
-    # =====================================================
-
-    if revenue_case.attempt_count >= max_attempts:
-
-        revenue_case.status = "STOPPED"
-
-        revenue_case.stop_reason = (
-            "Maximum recovery attempts reached"
-        )
-
+    if attempts >= max_attempts:
+        update_case_status(revenue_case, "STOPPED")
+        revenue_case.stop_reason = "Maximum recovery attempts reached"
         revenue_case.next_action_at = None
-
-        db.commit()
 
         log_action(
             db,
             revenue_case.id,
-            "RECOVERY_AGENT",
+            actor,
             "RECOVERY_STOPPED",
-            "Maximum recovery attempts reached"
+            "Maximum recovery attempts reached",
+            commit=False,
         )
+        db.commit()
 
         return {
             "allowed": False,
             "status": "STOPPED",
-            "reason": (
-                "Maximum recovery attempts reached"
-            )
+            "reason": "Maximum recovery attempts reached",
         }
-
-    # =====================================================
-    # CALCULATE NEW SCORE
-    # =====================================================
 
     score = calculate_recovery_score(
         amount=revenue_case.amount,
         failure_reason=revenue_case.failure_reason,
-        previous_failures=(
-            revenue_case.attempt_count
-        )
+        previous_failures=attempts,
     )
-
-    # =====================================================
-    # CHOOSE NEW STRATEGY
-    # =====================================================
 
     strategy = choose_strategy(
         score=score,
         amount=revenue_case.amount,
         failure_reason=revenue_case.failure_reason,
-        previous_failures=(
-            revenue_case.attempt_count
-        )
+        previous_failures=attempts,
     )
 
-    # =====================================================
-    # STOP IF AUTOMATIC RECOVERY IS NOT SAFE
-    # =====================================================
+    revenue_case.recovery_probability = score
+    revenue_case.expected_recovery = calculate_expected_recovery(revenue_case.amount, score)
 
-    if strategy in {
-        "NO_AUTOMATIC_ACTION",
-        "MANUAL_REVIEW"
-    }:
-
-        revenue_case.status = "STOPPED"
-
-        revenue_case.stop_reason = (
-            f"Recovery strategy requires "
-            f"manual review: {strategy}"
-        )
-
+    if strategy in {"NO_AUTOMATIC_ACTION", "MANUAL_REVIEW"}:
+        update_case_status(revenue_case, "STOPPED")
+        revenue_case.stop_reason = f"Recovery strategy requires manual review: {strategy}"
         revenue_case.next_action_at = None
-
-        db.commit()
 
         log_action(
             db,
             revenue_case.id,
-            "RECOVERY_AGENT",
+            actor,
             "RECOVERY_STOPPED",
-            revenue_case.stop_reason
+            revenue_case.stop_reason,
+            commit=False,
         )
+        db.commit()
 
         return {
             "allowed": False,
             "status": "STOPPED",
             "strategy": strategy,
-            "score": score
+            "score": score,
         }
 
-    # =====================================================
-    # SAVE STRATEGY
-    # =====================================================
-
+    backoff_hours = compute_backoff_hours(attempts)
     revenue_case.recovery_strategy = strategy
-
-    # =====================================================
-    # SCHEDULE NEXT ATTEMPT
-    # =====================================================
-
-    revenue_case.next_action_at = (
-        datetime.utcnow()
-        + timedelta(hours=24)
-    )
-
-    revenue_case.status = "ACTION_QUEUED"
-
-    db.commit()
-
-    # =====================================================
-    # AUDIT
-    # =====================================================
+    revenue_case.next_action_at = datetime.utcnow() + timedelta(hours=backoff_hours)
+    update_case_status(revenue_case, "ACTION_QUEUED")
 
     log_action(
         db,
         revenue_case.id,
-        "RECOVERY_AGENT",
+        actor,
         "NEXT_ATTEMPT_SCHEDULED",
-        f"Next strategy: {strategy}",
+        f"Next strategy: {strategy} (backoff {backoff_hours}h)",
         {
             "score": score,
             "strategy": strategy,
-            "attempt_count": (
-                revenue_case.attempt_count
-            ),
+            "backoff_hours": backoff_hours,
+            "attempt_count": attempts,
             "max_attempts": max_attempts,
-            "next_action_at": (
-                revenue_case.next_action_at.isoformat()
-            )
-        }
+            "next_action_at": revenue_case.next_action_at.isoformat(),
+        },
+        commit=False,
     )
-
-    # =====================================================
-    # RESULT
-    # =====================================================
+    db.commit()
 
     return {
         "allowed": True,
         "status": "ACTION_QUEUED",
         "score": score,
         "strategy": strategy,
-        "attempt_count": (
-            revenue_case.attempt_count
-        ),
+        "backoff_hours": backoff_hours,
+        "attempt_count": attempts,
         "max_attempts": max_attempts,
-        "next_action_at": (
-            revenue_case.next_action_at
-        )
+        "next_action_at": revenue_case.next_action_at,
     }

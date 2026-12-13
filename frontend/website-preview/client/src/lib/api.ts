@@ -121,7 +121,12 @@ export const api = {
     setAuthToken(null);
     return { success: true };
   },
-  getCurrentUser: () => request<{ id: number; username: string; email: string; created_at?: string }>("/api/auth/me"),
+  getCurrentUser: () => request<{ id: number; username: string; email: string; role?: string; razorpay_account_id?: string | null; created_at?: string }>("/api/auth/me"),
+  linkRazorpayAccount: (razorpayAccountId: string) =>
+    request<{ success: boolean; user_id: number; razorpay_account_id: string }>("/api/auth/razorpay-account", {
+      method: "PUT",
+      body: JSON.stringify({ razorpay_account_id: razorpayAccountId }),
+    }),
   getDashboardStats: async (): Promise<DashboardStats> => {
     const data = await request<any>("/api/dashboard/stats");
     
@@ -185,7 +190,7 @@ export const api = {
   },
   getRevenueCases: () => request<BackendCase[]>("/api/revenue-cases"),
   getRevenueCase: (id: number) => request<BackendCase>(`/api/revenue-cases/${id}`),
-  getRecoveryQueue: () => request<BackendCase[]>("/api/recovery/queue"),
+  getRecoveryQueue: () => request<Record<string, BackendCase[]>>("/api/recovery/queue"),
   executeRecovery: (id: number) => request<Record<string, unknown>>(`/recovery/cases/${id}/execute`, { method: "POST" }),
   stopRecovery: (id: number) => request<Record<string, unknown>>(`/recovery/cases/${id}/stop`, { method: "POST" }),
   getAuditLogs: async (filters?: { caseId?: string; actor?: string; action?: string; date?: string }) => {
@@ -264,7 +269,7 @@ export const api = {
     if (search) url += `?search=${encodeURIComponent(search)}`;
     return request<CustomerRecord[]>(url);
   },
-  getCustomerDetail: (id: string) => request<CustomerDetail>(`/api/customers/${id}`),
+  getCustomerDetail: (id: string) => request<CustomerDetail>(`/api/customers/${encodeURIComponent(id)}`),
   getWebhooks: () => request<{ events: BackendWebhook[], health: any }>("/api/webhooks"),
   askCopilot: (message: string) => request<{ success: boolean; answer?: string; relatedCases?: any[]; relatedAnalytics?: any[] }>("/api/copilot/ask", { method: "POST", body: JSON.stringify({ message }) }),
 };

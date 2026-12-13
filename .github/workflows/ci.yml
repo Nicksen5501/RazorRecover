@@ -1,0 +1,63 @@
+name: RazorRecover CI
+
+on:
+  push:
+    branches: [master, main, audit-hardening]
+  pull_request:
+    branches: [master, main]
+
+jobs:
+  backend:
+    name: FastAPI Backend Checks & Pytest
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/razor-recover/backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile backend application
+        run: python -m compileall -q app
+
+      - name: Run pytest suite
+        run: pytest -v
+
+  frontend:
+    name: Frontend Typecheck, Vitest & Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend/website-preview
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "10.4.1"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: frontend/website-preview/pnpm-lock.yaml
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: pnpm check
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+      - name: Production build
+        run: pnpm build

@@ -36,11 +36,17 @@ async function startServer() {
   app.post("/api/copilot", express.json(), async (req, res) => {
     try {
       const user = await sdk.authenticateRequest(req);
+      if (!user) return res.status(401).json({ error: "Sign in to use RazorRecover Copilot." });
+      const authHeader = req.headers.authorization;
+      const authToken =
+        typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+          ? authHeader.slice(7).trim() || null
+          : null;
       const message = typeof req.body?.message === "string" ? req.body.message.trim().slice(0, 1200) : "";
       if (!message) return res.status(400).json({ error: "A question is required." });
       
       const { fetchFastAPICases, askFastAPICopilot } = await import("../fastapiClient");
-      const cases = await fetchFastAPICases();
+      const cases = await fetchFastAPICases(authToken);
       const active = cases.filter(item => !["RECOVERED", "STOPPED", "EXPIRED"].includes(item.status));
       const recovered = cases.filter(item => item.status === "RECOVERED");
       const totalValue = cases.reduce((sum, item) => sum + item.amount, 0);
@@ -48,7 +54,7 @@ async function startServer() {
 
       let answer = "";
       try {
-        const pyRes = await askFastAPICopilot(message);
+        const pyRes = await askFastAPICopilot(message, authToken);
         if (pyRes.success && pyRes.answer) {
           answer = pyRes.answer;
         }

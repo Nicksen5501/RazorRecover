@@ -9,7 +9,8 @@ def log_action(
     actor,
     action,
     reason=None,
-    metadata=None
+    metadata=None,
+    commit=True
 ):
 
     log = AuditLog(
@@ -24,8 +25,10 @@ def log_action(
 
     db.add(log)
 
-    db.commit()
-
-    db.refresh(log)
+    if commit:
+        db.commit()
+        db.refresh(log)
+    else:
+        db.flush()
 
     return log

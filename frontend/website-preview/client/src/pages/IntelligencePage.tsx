@@ -81,7 +81,7 @@ export default function IntelligencePage() {
     const frequencyRange = (count: number) => count === 1 ? "1 failure" : count <= 3 ? "2–3 failures" : "4+ failures";
 
     const byReason = bucketsFrom(failureRows, row => titleCase(row.failureReason), row => row.amount);
-    const byPaymentMethod = bucketsFrom(failureRows, () => "Credit Card", row => row.amount);
+    const byPaymentMethod = bucketsFrom(failureRows, () => "Razorpay (Method Unspecified)", row => row.amount);
     const byAmountRange = bucketsFrom(failureRows, row => amountRange(row.amount), row => row.amount);
     const byCustomer = bucketsFrom(failureRows, row => row.customerName, row => row.amount);
     const byTime = bucketsFrom(failureRows, row => timeRange(row.createdAt), row => row.amount);
@@ -132,7 +132,7 @@ export default function IntelligencePage() {
   const totalFailureAmount = useMemo(() => failure?.byReason.reduce((sum, bucket) => sum + bucket.amount, 0) || 0, [failure]);
   const totalCases = engine?.flow.find(step => step.id === "score")?.count || 0;
 
-  return <OperationsFrame title="Intelligence" eyebrow="06 / FAILURE + RECOVERY INTELLIGENCE">
+  return <OperationsFrame title="Intelligence" eyebrow="06 / FAILURE + RECOVERY INTELLIGENCE" visual="laser">
     <div className="intelligence-heading intelligence-hero"><div><div className="ops-kicker"><span /> INTELLIGENCE · PATTERN TO DECISION</div><h1>Find the signal<br /><em>inside failure.</em></h1><p>Turn failed payments into an explainable operating system: understand the pattern, isolate the opportunity, and see why the engine recommends the next move.</p></div><div className="intelligence-orb intelligence-orb-large" aria-hidden="true"><Radar size={22} /><span>PAYMENT<br />SIGNAL</span></div></div>
     <div className="intelligence-kpis intelligence-kpis-5" aria-label="Intelligence summary"><MetricCard icon={CircleDollarSign} label="Failure exposure" value={money(totalFailureAmount)} detail="Failed payment amount" tone="peach" /><MetricCard icon={BrainCircuit} label="Cases scored" value={String(totalCases)} detail="Probability model coverage" tone="lavender" /><MetricCard icon={Target} label="High-intent" value={String(recovery?.highIntent.length || 0)} detail="80% probability and above" tone="mint" /><MetricCard icon={AlertTriangle} label="Risk signals" value={String(recovery?.riskSignals.length || 0)} detail="Patterns worth reviewing" tone="blue" /><MetricCard icon={TrendingUp} label="Opportunities" value={String(recovery?.bestOpportunities.length || 0)} detail="Highest expected value" tone="lavender" /></div>
     {!user && <div className="queue-auth-note intelligence-auth-note"><ShieldAlert size={16} aria-hidden="true" /> Sign in to load merchant-scoped intelligence signals.</div>}
