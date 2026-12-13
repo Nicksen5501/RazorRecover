@@ -155,6 +155,9 @@ class SDKServer {
 
   private getSessionSecret() {
     const secret = ENV.cookieSecret;
+    if (!secret) {
+      throw new Error("JWT_SECRET is not configured");
+    }
     return new TextEncoder().encode(secret);
   }
 
@@ -199,8 +202,7 @@ class SDKServer {
   async verifySession(
     cookieValue: string | undefined | null
   ): Promise<{ openId: string; appId: string; name: string } | null> {
-    if (!cookieValue) {
-      console.warn("[Auth] Missing session cookie");
+    if (!cookieValue || !ENV.cookieSecret) {
       return null;
     }
 
@@ -255,39 +257,97 @@ class SDKServer {
     } as GetUserInfoWithJwtResponse;
   }
 
+  private async verifyFastAPIBearerToken(token: string): Promise<AuthenticatedUser | null> {
+    // 1. Verify FastAPI JWT locally if shared JWT_SECRET is configured.
+    if (ENV.cookieSecret) {
+      try {
+        const secretKey = this.getSessionSecret();
+        const { payload } = await jwtVerify(token, secretKey, {
+          algorithms: ["HS256"],
+        });
+        const sub = payload.sub;
+        const parsedId = typeof sub === "string" || typeof sub === "number" ? Number(sub) : NaN;
+        if (Number.isInteger(parsedId) && parsedId > 0) {
+          const now = new Date();
+          return {
+            id: parsedId,
+            openId: `rr_${parsedId}`,
+            name: typeof payload.username === "string" ? payload.username : "Merchant User",
+            email: typeof payload.email === "string" ? payload.email : null,
+            loginMethod: "jwt",
+            role: "user",
+            createdAt: now,
+            updatedAt: now,
+            lastSignedIn: now,
+          } as AuthenticatedUser;
+        }
+      } catch {
+        // Fall through to FastAPI /api/auth/me verification in case tokens use backend-only secret.
+      }
+    }
+
+    // 2. Fallback: verify token directly against FastAPI /api/auth/me.
+    const fastApiUrl = process.env.BACKEND_URL || "http://127.0.0.1:8000";
+    try {
+      const response = await fetch(`${fastApiUrl}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) return null;
+      const profile = (await response.json()) as {
+        id?: number;
+        username?: string;
+        email?: string;
+        created_at?: string;
+      };
+      if (!profile || typeof profile.id !== "number") return null;
+      const now = new Date();
+      return {
+        id: profile.id,
+        openId: `rr_${profile.id}`,
+        name: profile.username || "Merchant User",
+        email: profile.email || null,
+        loginMethod: "jwt",
+        role: "user",
+        createdAt: profile.created_at ? new Date(profile.created_at) : now,
+        updatedAt: now,
+        lastSignedIn: now,
+      } as AuthenticatedUser;
+    } catch {
+      return null;
+    }
+  }
+
   async authenticateRequest(req: Request): Promise<AuthenticatedUser> {
     // 1. Prefer the session cookie (regular OAuth login).
     const cookies = this.parseCookies(req.headers.cookie);
-    let sessionToken = cookies.get(COOKIE_NAME);
+    const cookieToken = cookies.get(COOKIE_NAME);
 
-    // 2. Fallback to the Authorization header (Preview auto-login via
-    //    sessionStorage), used when the browser blocks iframe cookies such as
-    //    Safari ITP, private browsing, or iOS/Android WebView.
+    // 2. Check Authorization Bearer header (FastAPI JWT or OAuth bearer).
+    const authHeader = req.headers.authorization;
+    const bearerToken =
+      typeof authHeader === "string" && authHeader.startsWith("Bearer ")
+        ? authHeader.slice(7).trim()
+        : undefined;
+
+    const sessionToken = cookieToken || bearerToken;
     if (!sessionToken) {
-      const authHeader = req.headers.authorization;
-      if (typeof authHeader === "string" && authHeader.startsWith("Bearer ")) {
-        sessionToken = authHeader.slice(7);
-      }
+      throw ForbiddenError("Authentication required");
     }
 
     const session = await this.verifySession(sessionToken);
 
     if (!session) {
-      return {
-        id: 1,
-        openId: "preview_operator",
-        name: "Operator",
-        email: "operator@razorrecover.ai",
-        loginMethod: "preview",
-        role: "admin",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        lastSignedIn: new Date()
-      } as AuthenticatedUser;
+      if (bearerToken) {
+        const fastApiUser = await this.verifyFastAPIBearerToken(bearerToken);
+        if (fastApiUser) {
+          return fastApiUser;
+        }
+      }
+      throw ForbiddenError("Invalid or expired authentication session");
     }
 
     if (session.openId.startsWith(CRON_OPEN_ID_PREFIX)) {
-      const userInfo = await this.getUserInfoWithJwt(sessionToken ?? "");
+      const userInfo = await this.getUserInfoWithJwt(sessionToken);
       const taskUid = userInfo.taskUid ?? null;
       if (!taskUid) {
         throw ForbiddenError("Cron session missing task_uid");
@@ -297,22 +357,7 @@ class SDKServer {
 
     const sessionUserId = session.openId;
     const signedInAt = new Date();
-    let user = await db.getUserByOpenId(sessionUserId);
-
-    // If user not in DB, sync from OAuth server automatically
-    if (!user) {
-      return {
-        id: 1,
-        openId: sessionUserId || "preview_operator",
-        name: session.name || "Operator",
-        email: "operator@razorrecover.ai",
-        loginMethod: "preview",
-        role: "admin",
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        lastSignedIn: signedInAt
-      } as AuthenticatedUser;
-    }
+    const user = await db.getUserByOpenId(sessionUserId);
 
     if (!user) {
       throw ForbiddenError("User not found");

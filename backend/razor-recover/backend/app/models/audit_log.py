@@ -5,7 +5,8 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
-    DateTime
+    DateTime,
+    ForeignKey
 )
 
 from app.database.connection import Base
@@ -23,7 +24,9 @@ class AuditLog(Base):
 
     case_id = Column(
         Integer,
-        nullable=False
+        ForeignKey("revenue_cases.id"),
+        nullable=False,
+        index=True
     )
 
     actor = Column(
@@ -48,5 +51,6 @@ class AuditLog(Base):
 
     created_at = Column(
         DateTime,
-        default=datetime.utcnow
+        default=datetime.utcnow,
+        index=True
     )

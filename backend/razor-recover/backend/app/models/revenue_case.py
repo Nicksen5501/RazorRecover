@@ -6,7 +6,8 @@ from sqlalchemy import (
     String,
     Float,
     DateTime,
-    Text
+    Text,
+    ForeignKey
 )
 
 from app.database.connection import Base
@@ -22,9 +23,17 @@ class RevenueCase(Base):
         index=True
     )
 
+    user_id = Column(
+        Integer,
+        ForeignKey("users.id"),
+        nullable=True,
+        index=True
+    )
+
     customer_id = Column(
         String,
-        nullable=True
+        nullable=True,
+        index=True
     )
 
     order_id = Column(
@@ -34,7 +43,8 @@ class RevenueCase(Base):
 
     payment_id = Column(
         String,
-        nullable=True
+        nullable=True,
+        index=True
     )
 
     original_payment_id = Column(
@@ -49,7 +59,8 @@ class RevenueCase(Base):
 
     recovery_link_id = Column(
         String,
-        nullable=True
+        nullable=True,
+        index=True
     )
 
     recovery_link_url = Column(
@@ -94,7 +105,8 @@ class RevenueCase(Base):
 
     status = Column(
         String,
-        default="DETECTED"
+        default="DETECTED",
+        index=True
     )
 
     attempt_count = Column(
@@ -127,23 +139,18 @@ class RevenueCase(Base):
         default=datetime.utcnow,
         onupdate=datetime.utcnow
     )
-    
+
     recovery_strategy = Column(
-    String,
-    nullable=True
-    )
-    
-    max_attempts = Column(
-    Integer,
-    default=3
+        String,
+        nullable=True
     )
 
-    next_action_at = Column(
-    DateTime,
-    nullable=True
+    max_attempts = Column(
+        Integer,
+        default=3
     )
-    
+
     last_action_type = Column(
-    String,
-    nullable=True
+        String,
+        nullable=True
     )

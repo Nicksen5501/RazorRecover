@@ -123,35 +123,43 @@ export async function getPayment(userId: number, paymentId: number) {
   return result[0];
 }
 
-export async function insertRecoveryAction(input: { caseId: number; userId: number; actionType: string; outcome: string; note?: string }) {
+export async function insertRecoveryAction(input: { caseId: number; userId: number; actionType: string; outcome: string; note?: string; actor?: string; reason?: string }) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
-  await db.insert(recoveryActions).values(input);
+  await db.insert(recoveryActions).values({
+    caseId: input.caseId,
+    userId: input.userId,
+    actionType: input.actionType,
+    outcome: input.outcome,
+    note: input.note,
+  });
   await db.insert(auditEvents).values({
     caseId: input.caseId,
     userId: input.userId,
+    actor: input.actor || "System",
     eventType: "recovery_action",
     message: `${input.actionType} executed`,
+    reason: input.reason || input.note || null,
     outcome: input.outcome,
     metadata: JSON.stringify({ actionType: input.actionType, note: input.note || null }),
   });
 }
 
-export async function updateRecoveryCaseStatus(userId: number, caseId: number, status: RecoveryCase["status"], incrementAttempts = false) {
+export async function updateRecoveryCaseStatus(userId: number, caseId: number, status: RecoveryCase["status"], incrementAttempts = false, actor = "System", reason?: string) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   await db.update(recoveryCases).set({ status, ...(incrementAttempts ? { attempts: sql`${recoveryCases.attempts} + 1` } : {}) }).where(and(eq(recoveryCases.id, caseId), eq(recoveryCases.userId, userId)));
-  await db.insert(auditEvents).values({ caseId, userId, eventType: "status_change", message: `Case status changed to ${status.replaceAll("_", " ")}`, outcome: status, metadata: JSON.stringify({ status }) });
+  await db.insert(auditEvents).values({ caseId, userId, actor, eventType: "status_change", message: `Case status changed to ${status.replaceAll("_", " ")}`, reason: reason || null, outcome: status, metadata: JSON.stringify({ status }) });
 }
 
-export async function bulkUpdateRecoveryCaseStatus(userId: number, caseIds: number[], status: RecoveryCase["status"]) {
+export async function bulkUpdateRecoveryCaseStatus(userId: number, caseIds: number[], status: RecoveryCase["status"], actor = "System", reason?: string) {
   const db = await getDb();
   if (!db) throw new Error("Database unavailable");
   const matched = await db.select({ id: recoveryCases.id }).from(recoveryCases).where(and(eq(recoveryCases.userId, userId), inArray(recoveryCases.id, caseIds)));
   if (!matched.length) return [];
   const matchedIds = matched.map(item => item.id);
   await db.update(recoveryCases).set({ status }).where(and(eq(recoveryCases.userId, userId), inArray(recoveryCases.id, matchedIds)));
-  await db.insert(auditEvents).values(matchedIds.map(caseId => ({ caseId, userId, eventType: "bulk_status_change", message: `Case status changed to ${status.replaceAll("_", " ")}`, outcome: status, metadata: JSON.stringify({ status, bulk: true }) })));
+  await db.insert(auditEvents).values(matchedIds.map(caseId => ({ caseId, userId, actor, eventType: "bulk_status_change", message: `Case status changed to ${status.replaceAll("_", " ")}`, reason: reason || null, outcome: status, metadata: JSON.stringify({ status, bulk: true }) })));
   return matchedIds;
 }
 

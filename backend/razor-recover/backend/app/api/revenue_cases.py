@@ -1,7 +1,9 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.orm import Session
 
-from app.database.connection import SessionLocal
-from app.models import RevenueCase
+from app.api.auth import accessible_cases_filter, get_authorized_case, get_current_user_from_token
+from app.database.connection import get_db
+from app.models import RevenueCase, User
 
 
 # =========================================================
@@ -28,6 +30,9 @@ def serialize_case(case):
 
         "id":
             case.id,
+
+        "user_id":
+            case.user_id,
 
         "customer_id":
             case.customer_id,
@@ -132,28 +137,22 @@ def serialize_case(case):
 # =========================================================
 
 @router.get("")
-def get_revenue_cases():
+def get_revenue_cases(
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user_from_token),
+    db: Session = Depends(get_db)
+):
+    cases = (
+        db.query(RevenueCase)
+        .filter(accessible_cases_filter(current_user))
+        .order_by(RevenueCase.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
-    db = SessionLocal()
-
-    try:
-
-        cases = (
-            db.query(RevenueCase)
-            .order_by(
-                RevenueCase.created_at.desc()
-            )
-            .all()
-        )
-
-        return [
-            serialize_case(case)
-            for case in cases
-        ]
-
-    finally:
-
-        db.close()
+    return [serialize_case(case) for case in cases]
 
 
 # =========================================================
@@ -162,42 +161,9 @@ def get_revenue_cases():
 
 @router.get("/{case_id}")
 def get_revenue_case(
-    case_id: int
+    case_id: int,
+    current_user: User = Depends(get_current_user_from_token),
+    db: Session = Depends(get_db)
 ):
-
-    db = SessionLocal()
-
-    try:
-
-        # -------------------------------------------------
-        # Find Case
-        # -------------------------------------------------
-
-        case = (
-            db.query(RevenueCase)
-            .filter(
-                RevenueCase.id == case_id
-            )
-            .first()
-        )
-
-        # -------------------------------------------------
-        # Case Not Found
-        # -------------------------------------------------
-
-        if not case:
-
-            raise HTTPException(
-                status_code=404,
-                detail="Revenue case not found"
-            )
-
-        # -------------------------------------------------
-        # Return Case
-        # -------------------------------------------------
-
-        return serialize_case(case)
-
-    finally:
-
-        db.close()
+    case = get_authorized_case(db, case_id, current_user)
+    return serialize_case(case)

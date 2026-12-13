@@ -1,19 +1,14 @@
-from fastapi import (
-    APIRouter,
-    HTTPException,
-    Depends
-)
-
+import logging
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.orm import Session
 
-from app.database.connection import SessionLocal
-
-from app.services.copilot import (
-    ask_copilot
-)
-
-from app.models.user import User
 from app.api.auth import get_current_user_from_token
+from app.database.connection import get_db
+from app.models.user import User
+from app.services.copilot import ask_copilot
+
+logger = logging.getLogger(__name__)
 
 
 router = APIRouter(
@@ -23,44 +18,32 @@ router = APIRouter(
 
 
 class CopilotRequest(BaseModel):
-
     message: str
 
 
 @router.post("/ask")
 def copilot(
     request: CopilotRequest,
-    current_user: User = Depends(get_current_user_from_token)
+    current_user: User = Depends(get_current_user_from_token),
+    db: Session = Depends(get_db)
 ):
-
-    db = SessionLocal()
-
     try:
-
         if not request.message.strip():
-
             raise HTTPException(
                 status_code=400,
                 detail="Message cannot be empty"
             )
 
-        result = ask_copilot(
+        return ask_copilot(
             db,
-            request.message
+            request.message,
+            current_user=current_user
         )
-
-        return result
-    
     except HTTPException:
         raise
-
-    except Exception as e:
-
+    except Exception:
+        logger.exception("Copilot request failed")
         raise HTTPException(
             status_code=500,
-            detail=str(e)
+            detail="Copilot service failed to process the request"
         )
-
-    finally:
-
-        db.close()

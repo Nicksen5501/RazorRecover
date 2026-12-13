@@ -1,287 +1,161 @@
 from datetime import datetime
-
-from app.services.payment_link import (
-    create_recovery_payment_link
-)
+import logging
 
 from app.services.audit import log_action
+from app.services.payment_link import create_recovery_payment_link
+from app.services.recovery_policy import evaluate_recovery_policy
+from app.services.recovery_state import TERMINAL_STATES, update_case_status
 
-from app.services.recovery_policy import (
-    evaluate_recovery_policy
-)
+logger = logging.getLogger(__name__)
 
 
 def execute_recovery(
     db,
-    revenue_case
+    revenue_case,
+    actor: str = "RECOVERY_AGENT",
+    action_type: str | None = None,
+    approve_manual_review: bool = False,
+    note: str | None = None,
 ):
-
-    # =====================================================
-    # STEP 1: CHECK MAX ATTEMPTS
-    # =====================================================
-
     max_attempts = revenue_case.max_attempts or 3
 
-    if revenue_case.attempt_count >= max_attempts:
-
-        revenue_case.status = "STOPPED"
-
-        revenue_case.stop_reason = (
-            "Maximum recovery attempts reached"
-        )
-
-        revenue_case.next_action_at = None
-
-        db.commit()
-
-        log_action(
-            db,
-            revenue_case.id,
-            "RECOVERY_AGENT",
-            "RECOVERY_STOPPED",
-            "Maximum recovery attempts reached"
-        )
-
-        return {
-            "success": False,
-            "status": "STOPPED",
-            "case_id": revenue_case.id,
-            "reason": (
-                "Maximum recovery attempts reached"
-            )
-        }
-
-    # =====================================================
-    # STEP 2: SAFETY / POLICY CHECK
-    # =====================================================
-
     policy = evaluate_recovery_policy(
-        revenue_case
+        revenue_case,
+        approve_manual_review=approve_manual_review,
     )
 
     if not policy["allowed"]:
-
-        revenue_case.status = "STOPPED"
-
-        revenue_case.stop_reason = (
-            policy["reason"]
-        )
-
-        revenue_case.next_action_at = None
-
-        db.commit()
-
-        log_action(
-            db,
-            revenue_case.id,
-            "RECOVERY_POLICY",
-            "RECOVERY_STOPPED",
-            policy["reason"]
-        )
-
-        return {
-            "success": False,
-            "status": "STOPPED",
-            "case_id": revenue_case.id,
-            "reason": policy["reason"]
-        }
-
-    # =====================================================
-    # STEP 3: CHECK WHETHER CURRENT STATUS IS VALID
-    # =====================================================
-
-    allowed_statuses = {
-        "RECOMMENDED",
-        "ACTION_QUEUED"
-    }
-
-    if revenue_case.status not in allowed_statuses:
+        if policy.get("terminal") and revenue_case.status not in TERMINAL_STATES:
+            revenue_case.status = "STOPPED"
+            revenue_case.stop_reason = policy["reason"]
+            revenue_case.next_action_at = None
+            log_action(
+                db,
+                revenue_case.id,
+                actor,
+                "RECOVERY_STOPPED",
+                policy["reason"],
+                commit=False,
+            )
+            db.commit()
 
         return {
             "success": False,
             "status": revenue_case.status,
             "case_id": revenue_case.id,
-            "reason": (
-                "Case is not ready "
-                "for recovery execution"
-            )
+            "reason": policy["reason"],
         }
 
-    # =====================================================
-    # STEP 4: QUEUE ACTION
-    # =====================================================
+    if revenue_case.status == "APPROVAL_REQUIRED" and approve_manual_review:
+        update_case_status(revenue_case, "RECOMMENDED")
+        log_action(
+            db,
+            revenue_case.id,
+            actor,
+            "MANUAL_REVIEW_APPROVED",
+            note or "Operator approved manual review case",
+            commit=False,
+        )
 
-    revenue_case.status = "ACTION_QUEUED"
+    allowed_statuses = {"RECOMMENDED", "ACTION_QUEUED", "EXECUTION_FAILED"}
+    if revenue_case.status not in allowed_statuses:
+        return {
+            "success": False,
+            "status": revenue_case.status,
+            "case_id": revenue_case.id,
+            "reason": "Case is not ready for recovery execution",
+        }
 
-    db.commit()
+    update_case_status(revenue_case, "ACTION_QUEUED")
+    db.flush()
 
-    # =====================================================
-    # STEP 5: CREATE NEW RAZORPAY RECOVERY LINK
-    # =====================================================
+    next_attempt = (revenue_case.attempt_count or 0) + 1
+    chosen_action = (
+        action_type
+        or revenue_case.recovery_strategy
+        or revenue_case.recommended_action
+        or "RECOVERY_PAYMENT_LINK"
+    )
 
     try:
- 
         payment_link = create_recovery_payment_link(
             amount=revenue_case.amount,
             case_id=revenue_case.id,
-            attempt_number=(
-            revenue_case.attempt_count + 1
-            )
+            attempt_number=next_attempt,
+            customer_email=revenue_case.customer_id,
         )
-
-        # =================================================
-        # STEP 6: VALIDATE RAZORPAY RESPONSE
-        # =================================================
 
         if not payment_link:
+            raise ValueError("Razorpay did not return a payment link")
 
-            raise Exception(
-                "Razorpay did not return "
-                "a payment link"
-            )
+        payment_link_id = payment_link.get("id")
+        payment_link_url = payment_link.get("short_url")
 
-        payment_link_id = payment_link.get(
-            "id"
-        )
+        if not payment_link_id or not payment_link_url:
+            raise ValueError("Razorpay payment link ID or URL missing")
 
-        payment_link_url = payment_link.get(
-            "short_url"
-        )
-
-        if not payment_link_id:
-
-            raise Exception(
-                "Razorpay payment link ID missing"
-            )
-
-        if not payment_link_url:
-
-            raise Exception(
-                "Razorpay payment link URL missing"
-            )
-
-        # =================================================
-        # STEP 7: SAVE LATEST RECOVERY LINK
-        # =================================================
-
-        revenue_case.recovery_link_id = (
-            payment_link_id
-        )
-
-        revenue_case.recovery_link_url = (
-            payment_link_url
-        )
-
-        # =================================================
-        # STEP 8: INCREMENT ATTEMPT COUNT
-        # =================================================
-
-        revenue_case.attempt_count = (
-            revenue_case.attempt_count + 1
-        )
-
-        # =================================================
-        # STEP 9: RECORD ACTION
-        # =================================================
-
-        revenue_case.last_action_at = (
-            datetime.utcnow()
-        )
-
-        revenue_case.last_action_type = (
-            revenue_case.recovery_strategy
-            or revenue_case.recommended_action
-            or "RECOVERY_PAYMENT_LINK"
-        )
-
-        # =================================================
-        # STEP 10: ACTION SENT
-        # =================================================
-
-        revenue_case.status = "ACTION_SENT"
-
+        revenue_case.recovery_link_id = payment_link_id
+        revenue_case.recovery_link_url = payment_link_url
+        revenue_case.attempt_count = next_attempt
+        revenue_case.last_action_at = datetime.utcnow()
+        revenue_case.last_action_type = chosen_action
         revenue_case.next_action_at = None
 
-        db.commit()
-
-        # =================================================
-        # STEP 11: WAITING FOR CUSTOMER PAYMENT
-        # =================================================
-
-        revenue_case.status = "AWAITING_PAYMENT"
-
-        db.commit()
-
-        # =================================================
-        # STEP 12: AUDIT LOG
-        # =================================================
+        update_case_status(revenue_case, "ACTION_SENT")
+        update_case_status(revenue_case, "AWAITING_PAYMENT")
 
         log_action(
             db,
             revenue_case.id,
-            "RECOVERY_AGENT",
+            actor,
             "PAYMENT_LINK_CREATED",
-            "Recovery Payment Link created",
+            note or "Recovery Payment Link created",
             {
                 "payment_link_id": payment_link_id,
                 "payment_link_url": payment_link_url,
                 "amount": revenue_case.amount,
-                "attempt_count": (
-                    revenue_case.attempt_count
-                ),
+                "attempt_count": revenue_case.attempt_count,
                 "max_attempts": max_attempts,
-                "strategy": (
-                    revenue_case.recovery_strategy
-                )
-            }
+                "action_type": chosen_action,
+                "strategy": revenue_case.recovery_strategy,
+            },
+            commit=False,
         )
-
-        # =================================================
-        # STEP 13: RETURN RESULT
-        # =================================================
+        db.commit()
 
         return {
             "success": True,
             "status": "AWAITING_PAYMENT",
             "case_id": revenue_case.id,
-            "attempt_count": (
-                revenue_case.attempt_count
-            ),
+            "attempt_count": revenue_case.attempt_count,
             "max_attempts": max_attempts,
             "payment_link_id": payment_link_id,
             "payment_link": payment_link_url,
-            "strategy": (
-                revenue_case.recovery_strategy
-            )
+            "strategy": chosen_action,
         }
 
-    # =====================================================
-    # STEP 14: HANDLE RAZORPAY FAILURE
-    # =====================================================
-
-    except Exception as e:
-
+    except Exception as exc:
         db.rollback()
+        logger.exception("Recovery execution failed for case %s", revenue_case.id)
 
-        revenue_case.status = (
-            "EXECUTION_FAILED"
-        )
-
-        revenue_case.stop_reason = str(e)
-
-        db.commit()
+        if revenue_case.status not in TERMINAL_STATES:
+            revenue_case.status = "EXECUTION_FAILED"
+            revenue_case.stop_reason = f"{type(exc).__name__}: {str(exc)[:300]}"
 
         log_action(
             db,
             revenue_case.id,
-            "RECOVERY_AGENT",
+            actor,
             "ACTION_FAILED",
-            str(e)
+            f"Execution failed ({type(exc).__name__})",
+            {"action_type": chosen_action},
+            commit=False,
         )
+        db.commit()
 
         return {
             "success": False,
             "status": "EXECUTION_FAILED",
             "case_id": revenue_case.id,
-            "reason": str(e)
+            "reason": "Recovery action execution failed",
         }

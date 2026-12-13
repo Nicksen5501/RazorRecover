@@ -81,8 +81,8 @@ export default function AuthPage({ mode = "login" }: { mode?: "login" | "registe
         if (loginRes.access_token) {
           setAuthToken(loginRes.access_token);
         }
-        sessionStorage.setItem("razorrecover-preview", "1");
-        navigate("/app/overview");
+        sessionStorage.removeItem("razorrecover-preview");
+        window.location.assign("/app/overview");
       } else {
         // Step 2: Sign In (Authenticates user against PostgreSQL database)
         const loginRes = await api.login({
@@ -93,8 +93,8 @@ export default function AuthPage({ mode = "login" }: { mode?: "login" | "registe
         if (loginRes.access_token) {
           setAuthToken(loginRes.access_token);
         }
-        sessionStorage.setItem("razorrecover-preview", "1");
-        navigate("/app/overview");
+        sessionStorage.removeItem("razorrecover-preview");
+        window.location.assign("/app/overview");
       }
     } catch (err: any) {
       setError(err.message || "An unexpected authentication error occurred.");

@@ -1,10 +1,42 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildPaymentDetail, filterPayments, appRouter } from "./routers";
 import type { TrpcContext } from "./_core/context";
 import type { AuditEvent, Payment, RecoveryCase } from "../drizzle/schema";
 
+vi.mock("./fastapiClient", async () => {
+  const actual = await vi.importActual<typeof import("./fastapiClient")>("./fastapiClient");
+  return {
+    ...actual,
+    fetchFastAPICases: vi.fn(async () => [
+      {
+        id: 1,
+        userId: 1,
+        orderId: "order_RZ1842",
+        paymentId: "pay_RZ1842",
+        originalPayment: "pay_RZ1842",
+        customerName: "Aarav Mehta",
+        customerEmail: "aarav@northstar.studio",
+        amount: 1249,
+        amountPaise: 124900,
+        currency: "INR",
+        declineReason: "insufficient_funds",
+        declineDetail: "Balance expected within 48 hours.",
+        recoverability: 92,
+        status: "STOPPED",
+        attempts: 1,
+        recommendedAction: "Retry in 48 hours",
+        failedAt: new Date("2026-09-03T07:00:00.000Z"),
+        createdAt: new Date("2026-09-03T07:00:00.000Z"),
+        updatedAt: new Date("2026-09-03T07:00:00.000Z"),
+        recoveryLinkUrl: null,
+      },
+    ]),
+  };
+});
+
 const context = (user?: TrpcContext["user"]): TrpcContext => ({
-  user,
+  user: user ?? null,
+  authToken: user ? "mock-token" : null,
   req: { protocol: "https", headers: {} } as TrpcContext["req"],
   res: {} as TrpcContext["res"],
 });

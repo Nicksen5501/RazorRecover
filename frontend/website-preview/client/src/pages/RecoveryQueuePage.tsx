@@ -1,9 +1,10 @@
 import { useMemo } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { AlertCircle, ArrowUpRight, Bot, Check, ChevronRight, Clock3, FileWarning, Inbox, PauseCircle, Play, ShieldCheck, Sparkles, StopCircle, TimerReset } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/_core/hooks/useAuth";
+import { api } from "@/lib/api";
 import { trpc } from "@/lib/trpc";
 import OperationsFrame from "@/components/OperationsFrame";
 
@@ -50,9 +51,15 @@ function StatusPill({ status }: { status: string }) {
 
 function QueueRow({ item, onDone, onError }: { item: QueueCase; onDone: (message: string) => void; onError: (message: string) => void }) {
   const utils = trpc.useUtils();
-  const execute = trpc.recovery.executeAction.useMutation({ onSuccess: () => { onDone("Recovery action queued."); void utils.queue.list.invalidate(); void utils.recovery.cases.invalidate(); }, onError: error => onError(error.message) });
-  const manualReview = trpc.recovery.updateStatus.useMutation({ onSuccess: () => { onDone("Case moved to manual review."); void utils.queue.list.invalidate(); void utils.recovery.cases.invalidate(); }, onError: error => onError(error.message) });
-  const stop = trpc.recovery.stopRecovery.useMutation({ onSuccess: () => { onDone("Recovery stopped."); void utils.queue.list.invalidate(); void utils.recovery.cases.invalidate(); }, onError: error => onError(error.message) });
+  const queryClient = useQueryClient();
+  const refreshQueue = () => {
+    void queryClient.invalidateQueries({ queryKey: ["fastapiQueue"] });
+    void utils.queue.list.invalidate();
+    void utils.recovery.cases.invalidate();
+  };
+  const execute = trpc.recovery.executeAction.useMutation({ onSuccess: () => { onDone("Recovery action queued."); refreshQueue(); }, onError: error => onError(error.message) });
+  const manualReview = trpc.recovery.updateStatus.useMutation({ onSuccess: () => { onDone("Case moved to manual review."); refreshQueue(); }, onError: error => onError(error.message) });
+  const stop = trpc.recovery.stopRecovery.useMutation({ onSuccess: () => { onDone("Recovery stopped."); refreshQueue(); }, onError: error => onError(error.message) });
   return <div className="queue-case-row"><div className="queue-case-id"><span className="queue-case-mark"><ShieldCheck size={13} aria-hidden="true" /></span><div><Link href={`/app/revenue-cases/${item.id}`}>{`RC-${String(item.id).padStart(5, "0")}`}</Link><small>{item.paymentId}</small></div></div><div className="queue-case-customer"><strong>{item.customerName}</strong><small>{ageLabel(item.createdAt)} old</small></div><strong className="queue-case-amount">{money(item.amount)}</strong><div className="queue-case-probability"><strong>{item.recoverability}%</strong><i><b style={{ width: `${item.recoverability}%` }} /></i></div><span className="queue-case-action"><Bot size={12} aria-hidden="true" />{item.recommendedAction}</span><span className="queue-case-attempts">{item.attempts}</span><StatusPill status={item.status} /><span className="queue-case-age"><Clock3 size={12} aria-hidden="true" />{ageLabel(item.createdAt)}</span><div className="queue-case-actions"><Link className="queue-row-action" href={`/app/revenue-cases/${item.id}`} aria-label={`View case RC-${String(item.id).padStart(5, "0")}`}>View <ChevronRight size={12} /></Link>{!["STOPPED", "EXPIRED"].includes(item.status) && <button type="button" className="queue-row-action queue-execute" onClick={() => { const payload = buildQueueActionPayload("execute", item); if (payload.kind === "execute") execute.mutate(payload.input); }} disabled={execute.isPending}><Play size={12} /> Execute</button>}{!["STOPPED", "EXPIRED", "APPROVAL_REQUIRED"].includes(item.status) && <button type="button" className="queue-row-action" onClick={() => { const payload = buildQueueActionPayload("manual-review", item); if (payload.kind === "manual-review") manualReview.mutate(payload.input); }} disabled={manualReview.isPending}><PauseCircle size={12} /> Review</button>}{!["STOPPED", "EXPIRED"].includes(item.status) && <button type="button" className="queue-row-action queue-stop" onClick={() => { const payload = buildQueueActionPayload("stop", item); if (payload.kind === "stop") stop.mutate(payload.input); }} disabled={stop.isPending}><StopCircle size={12} /> Stop</button>}</div></div>;
 }
 
@@ -62,20 +69,20 @@ export default function RecoveryQueuePage() {
   const queueQuery = useQuery({
     queryKey: ["fastapiQueue"],
     queryFn: async () => {
-      const res = await fetch("http://127.0.0.1:8000/api/recovery/queue");
-      if (!res.ok) throw new Error("Failed to fetch recovery queue from FastAPI");
-      const data = await res.json();
-      
+      const data = await api.getRecoveryQueue();
+
       const mapQueueItem = (item: any): QueueCase => ({
         id: item.id,
-        customerName: "Merchant Customer", 
-        amount: item.amount,
-        recoverability: Math.round((item.recovery_probability || 0.75) * 100),
-        recommendedAction: "Send reminder",
+        customerName: item.customer_id || "Merchant Customer",
+        amount: Number(item.amount || 0),
+        recoverability: item.recovery_probability !== null && item.recovery_probability !== undefined
+          ? Math.round(item.recovery_probability * 100)
+          : 0,
+        recommendedAction: item.recommended_action || "Review recovery",
         attempts: item.attempt_count || 0,
         status: item.status,
-        createdAt: new Date(), 
-        paymentId: `pay_RC_${item.id}`,
+        createdAt: item.created_at ? new Date(item.created_at) : new Date(),
+        paymentId: item.payment_id || `pay_RC_${item.id}`,
       });
 
       return [

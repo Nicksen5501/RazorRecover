@@ -8,9 +8,11 @@ Returns structured natural-language answers.
 import os
 import json
 import logging
+from typing import Optional
 from sqlalchemy.orm import Session
-from app.models import RevenueCase, AuditLog
-import google.generativeai as genai
+from app.api.auth import accessible_cases_filter
+from app.config import settings
+from app.models import RevenueCase, AuditLog, User
 
 logger = logging.getLogger(__name__)
 
@@ -136,16 +138,31 @@ def _rule_based_answer(cases: list, logs: list, message: str) -> dict:
     return {"answer": answer, "relatedCases": related_cases, "relatedAnalytics": related_analytics}
 
 
-def ask_copilot(db: Session, message: str) -> dict:
+def ask_copilot(db: Session, message: str, current_user: Optional[User] = None) -> dict:
     """
     Main entry point called by FastAPI.
+    Scopes context to the authenticated merchant and falls back safely when AI providers are unavailable.
     """
-    cases = db.query(RevenueCase).all()
-    logs = db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(15).all()
+    if current_user is not None:
+        cases = db.query(RevenueCase).filter(accessible_cases_filter(current_user)).all()
+        accessible_ids = [c.id for c in cases]
+        logs = (
+            db.query(AuditLog)
+            .filter(AuditLog.case_id.in_(accessible_ids))
+            .order_by(AuditLog.created_at.desc())
+            .limit(15)
+            .all()
+            if accessible_ids
+            else []
+        )
+    else:
+        cases = db.query(RevenueCase).all()
+        logs = db.query(AuditLog).order_by(AuditLog.created_at.desc()).limit(15).all()
 
-    api_key = os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+    gemini_key = settings.GEMINI_API_KEY or os.environ.get("GEMINI_API_KEY", "") or os.environ.get("GOOGLE_API_KEY", "")
+    openai_key = settings.OPENAI_API_KEY or os.environ.get("OPENAI_API_KEY", "")
 
-    if not api_key:
+    if not gemini_key and not openai_key:
         res = _rule_based_answer(cases, logs, message)
         return {
             "success": True,
@@ -154,29 +171,28 @@ def ask_copilot(db: Session, message: str) -> dict:
             "relatedAnalytics": res["relatedAnalytics"]
         }
 
-    try:
-        genai.configure(api_key=api_key)
-        cases_data = [{
-            "id": c.id,
-            "customer_id": c.customer_id,
-            "amount": float(c.amount or 0),
-            "status": c.status,
-            "expected_recovery": float(c.expected_recovery or 0),
-            "recovery_probability": float(c.recovery_probability or 0),
-            "failure_reason": c.failure_reason,
-            "recovered_amount": float(c.recovered_amount or 0),
-            "attempt_count": c.attempt_count,
-        } for c in cases]
-        
-        logs_data = [{
-            "case_id": l.case_id,
-            "action": l.action,
-            "actor": l.actor,
-            "reason": l.reason,
-            "created_at": l.created_at.isoformat() if l.created_at else None
-        } for l in logs]
+    # Redact PII/emails before sending operational metrics to external LLM providers.
+    cases_data = [{
+        "id": c.id,
+        "customer_ref": f"cust_{c.id}",
+        "amount": float(c.amount or 0),
+        "status": c.status,
+        "expected_recovery": float(c.expected_recovery or 0),
+        "recovery_probability": float(c.recovery_probability or 0),
+        "failure_reason": c.failure_reason,
+        "recovered_amount": float(c.recovered_amount or 0),
+        "attempt_count": c.attempt_count,
+    } for c in cases[:25]]
 
-        prompt = f"""You are RazorRecover AI Copilot, a revenue recovery assistant.
+    logs_data = [{
+        "case_id": l.case_id,
+        "action": l.action,
+        "actor": l.actor,
+        "reason": l.reason,
+        "created_at": l.created_at.isoformat() if l.created_at else None
+    } for l in logs]
+
+    prompt = f"""You are RazorRecover AI Copilot, a revenue recovery assistant.
 Use the following live PostgreSQL data context to answer the user's message.
 
 RULES:
@@ -186,44 +202,53 @@ RULES:
 4. Respond in valid JSON format ONLY, with these exact keys:
    - "answer": Your natural language response in Markdown.
    - "related_case_ids": Array of integers (up to 6 case IDs relevant to the answer).
-   - "related_analytics": Array of objects (up to 4), each with "label", "value", and "detail" (e.g. {{"label": "Revenue at Risk", "value": "₹50,000", "detail": "Active cases"}}).
+   - "related_analytics": Array of objects (up to 4), each with "label", "value", and "detail".
 
 DETAILED CASES DATA:
-{json.dumps(cases_data[:25])}
+{json.dumps(cases_data)}
 
 RECENT AUDIT LOGS:
 {json.dumps(logs_data)}
 
 USER MESSAGE: {message}
 """
-        model = genai.GenerativeModel('gemini-1.5-flash')
-        response = model.generate_content(
-            prompt,
-            generation_config={"response_mime_type": "application/json"}
-        )
-        data = json.loads(response.text)
 
-        related_cases = []
-        if "related_case_ids" in data and isinstance(data["related_case_ids"], list):
-            for cid in data["related_case_ids"]:
-                case = db.query(RevenueCase).filter(RevenueCase.id == cid).first()
-                if case:
-                    related_cases.append({
-                        "id": case.id,
-                        "customerName": case.customer_id or "Unknown",
-                        "amount": int(case.amount or 0),
-                        "reason": (case.failure_reason or "unknown")[:60],
-                        "score": int((case.recovery_probability or 0) * 100)
-                    })
+    data = None
+    if gemini_key:
+        try:
+            import google.generativeai as genai
+            genai.configure(api_key=gemini_key)
+            model = genai.GenerativeModel("gemini-1.5-flash")
+            response = model.generate_content(
+                prompt,
+                generation_config={"response_mime_type": "application/json"},
+                request_options={"timeout": 12}
+            )
+            data = json.loads(response.text)
+        except Exception as e:
+            logger.warning("Gemini LLM unavailable, checking fallback: %s", type(e).__name__)
+            data = None
 
-        return {
-            "success": True,
-            "answer": data.get("answer", "I could not generate an answer."),
-            "relatedCases": related_cases,
-            "relatedAnalytics": data.get("related_analytics", [])
-        }
-    except Exception as e:
-        logger.error(f"Gemini LLM error, falling back: {e}")
+    if data is None and openai_key:
+        try:
+            from openai import OpenAI
+            client = OpenAI(api_key=openai_key, timeout=12.0)
+            completion = client.chat.completions.create(
+                model="gpt-4o-mini",
+                response_format={"type": "json_object"},
+                messages=[
+                    {"role": "system", "content": "Return valid JSON only."},
+                    {"role": "user", "content": prompt}
+                ],
+                max_tokens=600,
+            )
+            content = completion.choices[0].message.content or "{}"
+            data = json.loads(content)
+        except Exception as e:
+            logger.warning("OpenAI LLM unavailable, falling back to deterministic summary: %s", type(e).__name__)
+            data = None
+
+    if not isinstance(data, dict) or not isinstance(data.get("answer"), str) or not data["answer"].strip():
         res = _rule_based_answer(cases, logs, message)
         return {
             "success": True,
@@ -231,3 +256,31 @@ USER MESSAGE: {message}
             "relatedCases": res["relatedCases"],
             "relatedAnalytics": res["relatedAnalytics"]
         }
+
+    related_cases = []
+    case_map = {c.id: c for c in cases}
+    raw_ids = data.get("related_case_ids")
+    if isinstance(raw_ids, list):
+        for cid in raw_ids[:6]:
+            if isinstance(cid, int) and cid in case_map:
+                case = case_map[cid]
+                related_cases.append({
+                    "id": case.id,
+                    "customerName": case.customer_id or "Unknown",
+                    "amount": int(case.amount or 0),
+                    "reason": (case.failure_reason or "unknown")[:60],
+                    "score": int((case.recovery_probability or 0) * 100)
+                })
+
+    raw_analytics = data.get("related_analytics")
+    related_analytics = [
+        item for item in (raw_analytics if isinstance(raw_analytics, list) else [])[:4]
+        if isinstance(item, dict) and "label" in item and "value" in item
+    ]
+
+    return {
+        "success": True,
+        "answer": data["answer"].strip(),
+        "relatedCases": related_cases,
+        "relatedAnalytics": related_analytics
+    }

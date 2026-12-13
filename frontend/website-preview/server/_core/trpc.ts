@@ -13,22 +13,14 @@ export const publicProcedure = t.procedure;
 const requireUser = t.middleware(async opts => {
   const { ctx, next } = opts;
 
-  const user = ctx.user || ({
-    id: 1,
-    openId: "preview_operator",
-    name: "Operator",
-    email: "operator@razorrecover.ai",
-    loginMethod: "preview",
-    role: "admin",
-    createdAt: new Date(),
-    updatedAt: new Date(),
-    lastSignedIn: new Date()
-  } as any);
+  if (!ctx.user) {
+    throw new TRPCError({ code: "UNAUTHORIZED", message: UNAUTHED_ERR_MSG });
+  }
 
   return next({
     ctx: {
       ...ctx,
-      user,
+      user: ctx.user,
     },
   });
 });
